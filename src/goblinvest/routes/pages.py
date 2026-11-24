@@ -1,5 +1,5 @@
-"""The signed-in pages. Month View and Find Transactions are real; the rest are
-still placeholders.
+"""The signed-in pages. Month View and Find Transactions are real; CSV Import is
+still a placeholder. Dashboards are in `routes/dashboards.py`.
 
 No finance logic here — these are thin renderers over what core returns.
 """
@@ -10,12 +10,12 @@ from dataclasses import dataclass
 from typing import Annotated
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Form, HTTPException, Query, Request, status
+from fastapi import APIRouter, Form, Query, Request, status
 from fastapi.responses import RedirectResponse
 
 from goblinvest import months, vaults
-from goblinvest.auth import Conn, CurrentUser
-from goblinvest.nav import Nav, find_dashboard
+from goblinvest.auth import CurrentUser
+from goblinvest.nav import Nav
 from goblinvest.templates import page
 
 router = APIRouter()
@@ -25,10 +25,6 @@ PLACEHOLDERS = {
     "/import": (
         "CSV Import",
         "Drop statement CSVs here to load them into your vault. Not wired up yet.",
-    ),
-    "/dashboard": (
-        "Main Dashboard",
-        "Net worth, balances and returns at a glance. Not wired up yet.",
     ),
 }
 
@@ -852,21 +848,6 @@ def find_set_date(
         )
     qs = _find_qs(found or Search(), sort, dir == "desc", page)
     return _redirect(f"/find?{qs}" + (f"#d{tid}" if tid else ""))
-
-
-@router.get("/dashboard")
-def main_dashboard(request: Request, user: CurrentUser, nav: Nav):
-    return _placeholder(request, user, nav, *PLACEHOLDERS["/dashboard"])
-
-
-@router.get("/dashboards/{slug}")
-def user_dashboard(request: Request, conn: Conn, user: CurrentUser, nav: Nav, slug: str):
-    item = find_dashboard(conn, user.id, slug)
-    if item is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such dashboard.")
-    return _placeholder(
-        request, user, nav, item.label, "Your dashboard. Empty until you add something to it."
-    )
 
 
 @router.get("/healthz")

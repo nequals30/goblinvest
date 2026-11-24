@@ -104,7 +104,7 @@ def test_hidden_page_is_still_reachable(signed_up):
     assert signed_up.get("/month").status_code == 200
 
 
-def test_create_dashboard_adds_a_placeholder_page(signed_up):
+def test_create_dashboard_adds_a_page(signed_up):
     r = signed_up.post(f"{NAV_URL}/dashboards", data={"label": "Retirement Stuff"})
     assert r.status_code == 200 and r.url.path == NAV_URL
 

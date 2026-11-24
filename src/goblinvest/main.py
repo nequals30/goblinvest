@@ -4,10 +4,12 @@ uv run uvicorn goblinvest.main:app --reload --port 8080
 """
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from goblinvest import db
 from goblinvest.auth import (
@@ -21,10 +23,29 @@ from goblinvest.config import settings
 from goblinvest.db import init_db
 from goblinvest.keyring import VaultLocked
 from goblinvest.routes import auth as auth_routes
-from goblinvest.routes import pages, unlock, vault_settings
+from goblinvest.routes import dashboards, pages, unlock, vault_settings
 from goblinvest.routes import settings as settings_routes
 from goblinvest.templates import STATIC_DIR, templates
+
+VENDOR_DIR = STATIC_DIR / "vendor"
 from goblinvest.vaults import forbid_password_prompts
+
+
+class Static(StaticFiles):
+    """`/static`, with the vendored libraries cached for good.
+
+    Everything under `static/vendor/` has its version in its path
+    (`echarts-6.1.0/`), so a new version is a new URL and a browser never needs
+    to ask about the old one again: ECharts' ~1.1MB is downloaded once per
+    browser, not once per dashboard. The app's own files are versionless and
+    keep the default, revalidating with their ETag.
+    """
+
+    def file_response(self, full_path, *args, **kwargs):
+        response = super().file_response(full_path, *args, **kwargs)
+        if VENDOR_DIR in Path(full_path).parents:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
 
 @asynccontextmanager
@@ -89,11 +110,15 @@ def create_app() -> FastAPI:
             request, "csrf.html", {}, status_code=status.HTTP_403_FORBIDDEN
         )
 
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    # Compressed here rather than app-wide: static files hold no secrets, so
+    # none of the compression side channels that apply to a page carrying a
+    # CSRF token next to reflected input. ECharts goes from 1.1MB to ~370KB.
+    app.mount("/static", GZipMiddleware(Static(directory=str(STATIC_DIR))), name="static")
     app.include_router(auth_routes.router)
     app.include_router(unlock.router)
     app.include_router(settings_routes.router)
     app.include_router(vault_settings.router)
+    app.include_router(dashboards.router)
     app.include_router(pages.router)
     return app
 

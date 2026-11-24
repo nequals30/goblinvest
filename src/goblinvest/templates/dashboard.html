@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · Goblinvest{% endblock %}
+
+{% macro cell(value, kind) -%}
+{%- if value is none -%}<td data-sort="">—</td>
+{%- elif kind == "number" -%}<td class="num" data-sort="{{ value }}">{{ ("{:,}" if value is integer else "{:,.2f}").format(value) }}</td>
+{%- elif kind == "date" -%}<td data-sort="{{ value.isoformat() }}">{{ value.month }}/{{ value.day }}/{{ value.year }}</td>
+{%- else -%}<td>{{ value }}</td>
+{%- endif -%}
+{%- endmacro %}
+
+{% block content %}
+<div class="page-head">
+  <h1>{{ title }}</h1>
+  <a href="{{ edit_url }}">edit</a>
+</div>
+
+{% for message in errors %}<div class="error">{{ message }}</div>{% endfor %}
+
+{% if no_vault %}
+<p class="muted">No vault yet. It's created when you sign up — this account predates that.</p>
+{% else %}
+<div class="dash">
+  {% for card in cards %}
+  <section class="card" style="--span: {{ card.width }}">
+    {% if card.title %}<h2>{{ card.title }}</h2>{% endif %}
+    {% if card.error %}
+    <div class="error">{{ card.error }}</div>
+    {% elif card.table %}
+    <div class="card-table">
+      <table class="grid sortable">
+        <thead><tr>
+          {% for name in card.table.columns %}
+          <th data-type="{{ card.table.kinds[loop.index0] }}"{% if card.table.kinds[loop.index0] == "number" %} class="num"{% endif %}>{{ name|replace("_", " ") }}</th>
+          {% endfor %}
+        </tr></thead>
+        {# One <tbody> per group: app.js sorts within each body, so a sort
+           reorders rows inside their group and the group rows stay put. #}
+        {% for label, rows in card.table.groups %}
+        <tbody>
+          {% if card.table.groups|length > 1 or label is not none %}
+          <tr class="group"><th colspan="{{ card.table.columns|length }}">{{ "—" if label is none else label }}</th></tr>
+          {% endif %}
+          {% for row in rows %}
+          <tr>{% for value in row %}{{ cell(value, card.table.kinds[loop.index0]) }}{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+        {% endfor %}
+        {% if card.table.footer %}
+        <tfoot>
+          {% for row in card.table.footer %}
+          <tr>{% for value in row %}{{ cell(value, card.table.kinds[loop.index0]) }}{% endfor %}</tr>
+          {% endfor %}
+        </tfoot>
+        {% endif %}
+      </table>
+    </div>
+    {% else %}
+    <div class="chart" style="height: {{ card.height }}px"></div>
+    <script type="application/json" class="chart-option">{{ card.chart|tojson }}</script>
+    {% endif %}
+  </section>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/vendor/echarts-6.1.0/echarts.min.js" defer></script>
+<script src="/static/charts.js" defer></script>
+{% endblock %}

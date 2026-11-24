@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ title }} · Goblinvest{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <h1>{{ title }}</h1>
+  <span class="muted">{{ filename }}</span>
+</div>
+
+{% for message in errors %}<div class="error">{{ message }}</div>{% endfor %}
+
+<form method="post" action="{{ edit_url }}" class="dash-edit">
+  {{ csrf_input }}
+  <textarea name="text" spellcheck="false" rows="32">{{ text }}</textarea>
+  <div class="dash-edit-actions">
+    <button type="submit">save</button>
+    <a href="{{ view_url }}">cancel</a>
+  </div>
+</form>
+{% endblock %}

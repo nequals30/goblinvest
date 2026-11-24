@@ -74,19 +74,28 @@
   }
 
   function setup(table, position) {
-    var body = table.tBodies[0];
-    if (!body) return;
+    if (!table.tBodies.length) return;
     var key = table.dataset.sortKey || location.pathname + ":" + position;
-    var rows = Array.prototype.slice.call(body.rows);
-    // Remembered so an unsorted state and equal keys both stay stable.
-    rows.forEach(function (row, i) {
-      row._i = i;
+    // A table can be split into groups, one <tbody> each, headed by a
+    // <tr class="group"> (dashboard tables). Rows sort within their own body
+    // and the group row stays first; a <tfoot> is never touched.
+    var groups = Array.prototype.map.call(table.tBodies, function (body) {
+      var rows = Array.prototype.filter.call(body.rows, function (row) {
+        return !row.classList.contains("group");
+      });
+      // Remembered so an unsorted state and equal keys both stay stable.
+      rows.forEach(function (row, i) {
+        row._i = i;
+      });
+      return { body: body, rows: rows };
     });
+    var rows = groups[0].rows;
 
     var pageSize = parseInt(table.dataset.pageSize, 10) || 0;
     var page = 0;
     var pager = null;
-    if (pageSize > 0 && rows.length > pageSize) {
+    // Paging a grouped table would split groups across pages; it doesn't page.
+    if (pageSize > 0 && groups.length === 1 && rows.length > pageSize) {
       pager = document.createElement("div");
       pager.className = "pager";
       pager.innerHTML =
@@ -106,12 +115,14 @@
     function draw() {
       var start = pager ? page * pageSize : 0;
       var end = pager ? start + pageSize : rows.length;
-      var fragment = document.createDocumentFragment();
-      rows.forEach(function (row, i) {
-        row.hidden = i < start || i >= end;
-        fragment.appendChild(row);
+      groups.forEach(function (group) {
+        var fragment = document.createDocumentFragment();
+        group.rows.forEach(function (row, i) {
+          if (pager) row.hidden = i < start || i >= end;
+          fragment.appendChild(row);
+        });
+        group.body.appendChild(fragment);
       });
-      body.appendChild(fragment);
 
       if (pager) {
         var last = Math.ceil(rows.length / pageSize) - 1;
@@ -134,12 +145,14 @@
       th.setAttribute("aria-sort", ascending ? "ascending" : "descending");
 
       var direction = ascending ? 1 : -1;
-      rows.sort(function (a, b) {
-        var x = cellValue(a, index, th.dataset.type);
-        var y = cellValue(b, index, th.dataset.type);
-        if (x < y) return -direction;
-        if (x > y) return direction;
-        return a._i - b._i;
+      groups.forEach(function (group) {
+        group.rows.sort(function (a, b) {
+          var x = cellValue(a, index, th.dataset.type);
+          var y = cellValue(b, index, th.dataset.type);
+          if (x < y) return -direction;
+          if (x > y) return direction;
+          return a._i - b._i;
+        });
       });
       page = 0;
       draw();
