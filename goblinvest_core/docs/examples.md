@@ -22,7 +22,7 @@ one file per year) from a fixed random seed. The second creates
 `PersonalFinanceVault.db` in the example's folder, registers the accounts and
 assets, feeds every CSV to
 [`add_transactions`][goblinvest_core.Vault.add_transactions], fetches prices with
-[`populate_yfinance_prices`][goblinvest_core.Vault.populate_yfinance_prices]
+[`populate_prices_yfinance`][goblinvest_core.Vault.populate_prices_yfinance]
 (requires internet), and prints a
 [`summarize_accounts`][goblinvest_core.Vault.summarize_accounts] snapshot plus a
 daily net-worth series from

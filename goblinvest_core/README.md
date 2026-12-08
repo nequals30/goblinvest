@@ -32,7 +32,7 @@ v.add_transactions(
 )
 
 # Pull daily prices from Yahoo Finance, then analyze.
-v.populate_yfinance_prices("VTI")
+v.populate_prices_yfinance("VTI")
 
 v.summarize_accounts()        # what you hold right now, at the latest prices
 v.accumulate_mv().sum(axis=1) # daily net worth, first transaction through today

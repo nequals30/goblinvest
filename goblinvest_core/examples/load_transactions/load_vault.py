@@ -116,7 +116,7 @@ load_brokerage(v, "brokerage")
 
 # Pull historical market prices for everything we hold. The vault uses
 # them to value share positions in the summaries below.
-v.populate_yfinance_prices(["VFIAX", "VBTLX", "AAPL"])
+v.populate_prices_yfinance(["VFIAX", "VBTLX", "AAPL"])
 
 # ---------------------------------------------------------------------------
 # Summaries.

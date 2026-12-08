@@ -756,7 +756,7 @@ class TestPrices:
                 ("2024-06-11", 120.91, 0.0),
             ]
         )
-        vault.populate_yfinance_prices("NVDA")
+        vault.populate_prices_yfinance("NVDA")
 
         stored = self._stored_prices(vault)
         assert stored["2024-06-07"] == pytest.approx(1208.9)
@@ -773,7 +773,7 @@ class TestPrices:
                 ("2024-01-09", 510.0, 0.0),
             ]
         )
-        vault.populate_yfinance_prices("NVDA")
+        vault.populate_prices_yfinance("NVDA")
 
         stored = self._stored_prices(vault)
         assert stored["2024-01-05"] == pytest.approx(50.0)
@@ -785,15 +785,15 @@ class TestPrices:
         yahoo.frames["NVDA"] = _yahoo_history([("2024-06-07", 120.89, 0.0)])
         yahoo.frames["VTI"] = _yahoo_history([("2024-01-16", 240.0, 0.0)])
 
-        vault.populate_yfinance_prices(["NVDA", "VTI"])
+        vault.populate_prices_yfinance(["NVDA", "VTI"])
 
         assert yahoo.calls == [("NVDA", "2024-06-03"), ("VTI", "2024-01-15")]
 
     def test_populate_is_idempotent_upsert(self, vault, yahoo):
         yahoo.frames["NVDA"] = _yahoo_history([("2024-06-07", 120.89, 0.0)])
-        vault.populate_yfinance_prices("NVDA")
+        vault.populate_prices_yfinance("NVDA")
         yahoo.frames["NVDA"] = _yahoo_history([("2024-06-07", 121.00, 0.0)])
-        vault.populate_yfinance_prices("NVDA")
+        vault.populate_prices_yfinance("NVDA")
 
         assert self._stored_prices(vault) == {"2024-06-07": pytest.approx(121.00)}
 
@@ -801,23 +801,95 @@ class TestPrices:
         yahoo.frames["NVDA"] = _yahoo_history(
             [("2024-06-06", float("nan"), 0.0), ("2024-06-07", 120.89, 0.0)]
         )
-        vault.populate_yfinance_prices("NVDA")
+        vault.populate_prices_yfinance("NVDA")
 
         assert list(self._stored_prices(vault)) == ["2024-06-07"]
 
     def test_populate_unregistered_asset_raises(self, vault, yahoo):
         with pytest.raises(ValueError, match="DOGE"):
-            vault.populate_yfinance_prices("DOGE")
+            vault.populate_prices_yfinance("DOGE")
 
     def test_populate_without_transactions_raises(self, vault, yahoo):
         vault.add_asset("VTI")
         with pytest.raises(ValueError, match="VTI"):
-            vault.populate_yfinance_prices("VTI")
+            vault.populate_prices_yfinance("VTI")
 
     def test_populate_empty_yahoo_response_raises(self, vault, yahoo):
         yahoo.frames["NVDA"] = pd.DataFrame()
         with pytest.raises(ValueError, match="NVDA"):
-            vault.populate_yfinance_prices("NVDA")
+            vault.populate_prices_yfinance("NVDA")
+
+    # ---- populate_prices_from_csv -----------------------------------------
+
+    def _prices_csv(self, tmp_path, text):
+        f = tmp_path / "prices.csv"
+        f.write_text(text)
+        return f
+
+    def test_csv_stores_prices(self, vault, tmp_path):
+        vault.add_asset("VTSGX")  # no transactions needed
+        f = self._prices_csv(
+            tmp_path,
+            "asset,date,price\nvtsgx,2012-10-31,28.72\nNVDA,2024-06-07,1208.9\n"
+            "VTSGX,2013-10-31,33.45\n",
+        )
+        vault.populate_prices_from_csv(f)
+
+        got = vault.get_asset_prices(["2012-10-31", "2013-10-31", "2024-06-07"], ["VTSGX", "NVDA"])
+        assert got["VTSGX"].tolist() == [28.72, 33.45, 33.45]
+        assert got["NVDA"].iloc[-1] == pytest.approx(1208.9)
+
+    def test_csv_column_order_does_not_matter(self, vault, tmp_path):
+        f = self._prices_csv(tmp_path, "date,price,asset\n2024-06-07,1208.9,NVDA\n")
+        vault.populate_prices_from_csv(f)
+        assert self._stored_prices(vault) == {"2024-06-07": pytest.approx(1208.9)}
+
+    def test_csv_replaces_stored_prices_and_rerun_changes_nothing(self, vault, tmp_path, yahoo):
+        yahoo.frames["NVDA"] = _yahoo_history([("2024-06-07", 120.89, 0.0)])
+        vault.populate_prices_yfinance("NVDA")
+        f = self._prices_csv(tmp_path, "asset,date,price\nNVDA,2024-06-07,121.00\n")
+        vault.populate_prices_from_csv(f)
+        vault.populate_prices_from_csv(f)
+        assert self._stored_prices(vault) == {"2024-06-07": pytest.approx(121.00)}
+
+    def test_csv_reads_encrypted_file_without_changing_it(self, vault, tmp_path, monkeypatch):
+        from goblinvest_core import encrypt_file
+
+        f = self._prices_csv(tmp_path, "asset,date,price\nNVDA,2024-06-07,1208.9\n")
+        _typed(monkeypatch, "pw", "pw")
+        encrypt_file(f)
+        before = f.read_bytes()
+        _no_prompt(monkeypatch)  # remembered from encrypt_file
+
+        vault.populate_prices_from_csv(f)
+
+        assert self._stored_prices(vault) == {"2024-06-07": pytest.approx(1208.9)}
+        assert f.read_bytes() == before
+
+    def test_csv_empty_file_stores_nothing(self, vault, tmp_path):
+        vault.populate_prices_from_csv(self._prices_csv(tmp_path, "asset,date,price\n"))
+        assert self._stored_prices(vault) == {}
+
+    def test_csv_missing_file_raises(self, vault, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            vault.populate_prices_from_csv(tmp_path / "nope.csv")
+
+    @pytest.mark.parametrize(
+        "text, match",
+        [
+            ("asset,date\nNVDA,2024-06-07\n", "exactly the columns"),
+            ("asset,date,price,note\nNVDA,2024-06-07,1.0,x\n", "exactly the columns"),
+            ("asset,date,price\nNVDA,2024-06-07,1.0\nDOGE,2024-06-07,1.0\n", "DOGE"),
+            ("asset,date,price\nusd,2024-06-07,1.0\n", "base currency"),
+            ("asset,date,price\nNVDA,2024-06-07,1.0\nNVDA,June 31st,1.0\n", "June 31st"),
+            ("asset,date,price\nNVDA,2024-06-07,1.0\nNVDA,2024-06-10,\n", "2024-06-10"),
+            ("asset,date,price\nNVDA,2024-06-07,1.0\nnvda,2024-06-07,2.0\n", "more than once"),
+        ],
+    )
+    def test_csv_bad_file_raises_and_stores_nothing(self, vault, tmp_path, text, match):
+        with pytest.raises(ValueError, match=match):
+            vault.populate_prices_from_csv(self._prices_csv(tmp_path, text))
+        assert self._stored_prices(vault) == {}
 
     # ---- get_asset_prices -------------------------------------------------
 

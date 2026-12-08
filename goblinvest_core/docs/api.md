@@ -65,7 +65,9 @@ open a vault, call its methods, close it. `v.add_account(...)` means "call
 
 ## Market prices
 
-::: goblinvest_core.Vault.populate_yfinance_prices
+::: goblinvest_core.Vault.populate_prices_yfinance
+
+::: goblinvest_core.Vault.populate_prices_from_csv
 
 ::: goblinvest_core.Vault.get_asset_prices
 

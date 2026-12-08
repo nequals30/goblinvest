@@ -1,6 +1,7 @@
 """SQLite-backed vault of accounts, assets, transactions, and prices."""
 
 import datetime
+import io
 import os
 import re
 import sqlite3
@@ -22,6 +23,7 @@ from goblinvest_core.adjustments import (
     _RULES_FILE,
     _ensure_files,
     _folder_is_encrypted,
+    _is_armored,
     _match_encryption,
     _read_file,
     _write_file,
@@ -34,6 +36,7 @@ from goblinvest_core.categories import (
     _resolve_categories,
     _strip_dup_suffix,
 )
+from goblinvest_core.encryption import _decrypt
 
 # The first 16 bytes of every unencrypted SQLite file; anything else is
 # assumed to be a SQLCipher-encrypted vault.
@@ -1928,7 +1931,7 @@ class Vault:
             )
         return moves.loc[sorted(set(wanted.index) - matched)].reset_index(drop=True)
 
-    def populate_yfinance_prices(self, assets: str | Sequence[str]) -> None:
+    def populate_prices_yfinance(self, assets: str | Sequence[str]) -> None:
         """Fetch daily prices from Yahoo Finance and store them in the vault.
 
         For each asset named, daily closing prices are fetched from the date of
@@ -1965,7 +1968,7 @@ class Vault:
 
         Examples:
             ```python
-            v.populate_yfinance_prices(["VTI", "NVDA"])
+            v.populate_prices_yfinance(["VTI", "NVDA"])
             ```
         """
         if isinstance(assets, str):
@@ -2003,21 +2006,100 @@ class Vault:
             unadjust = ratios.iloc[::-1].cumprod().iloc[::-1].shift(-1, fill_value=1.0)
             prices = (history["Close"] * unadjust).dropna()
 
-            rows = zip(
-                [asset_id] * len(prices),
-                prices.index.strftime("%Y-%m-%d").tolist(),
-                prices.tolist(),
+            self._add_prices([asset_id] * len(prices), prices.index, prices)
+
+    def populate_prices_from_csv(self, filepath: str | Path) -> None:
+        """Store prices read from a CSV file in the vault.
+
+        For assets Yahoo Finance doesn't carry, such as a fund that no longer
+        exists. The file has exactly three columns, ``asset``, ``date`` and
+        ``price``, one row per asset per day, and may hold several assets:
+
+        ```
+        asset,date,price
+        VTSGX,2012-10-31,28.72
+        VTSGX,2013-10-31,33.45
+        ```
+
+        Prices are stored as written, so they should be what the asset traded
+        at on the day (see
+        [`populate_prices_yfinance`][goblinvest_core.Vault.populate_prices_yfinance]).
+        A price for a day the vault already has replaces the stored one, so
+        re-running with the same file changes nothing. The file may be
+        encrypted (see [`encrypt_file`][goblinvest_core.encrypt_file]); it is
+        read without being changed.
+
+        Args:
+            filepath: Path to the CSV file.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            FileNotFoundError: There is no file at ``filepath``.
+            ValueError: The columns are not exactly ``asset``, ``date``,
+                ``price``; an asset is not registered in the vault or is the
+                base currency; a date or price can't be read; or the same asset
+                and date appear more than once. Nothing is stored.
+
+        Examples:
+            ```python
+            v.populate_prices_from_csv("~/finances/prices/vtsgx.csv")
+            ```
+        """
+        filepath = Path(filepath).expanduser()
+        if not filepath.is_file():
+            raise FileNotFoundError(f"No prices file at {filepath}")
+        source = io.BytesIO(_decrypt(filepath)) if _is_armored(filepath) else filepath
+        # Blank cells stay "" rather than NaN, so they are reported as unreadable.
+        df = pd.read_csv(source, dtype=str, keep_default_na=False)
+        if sorted(df.columns) != ["asset", "date", "price"]:
+            raise ValueError(
+                f"{filepath} must have exactly the columns asset, date, price; "
+                f"it has: {', '.join(df.columns)}"
             )
-            with self._conn:
-                self._conn.executemany(
-                    """
-                    INSERT INTO prices (asset_id, price_date, price)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT (asset_id, price_date) DO UPDATE SET
-                        price = excluded.price
-                    ;""",
-                    rows,
-                )
+        if df.empty:
+            return
+
+        assets_df = self.list_assets()
+        asset_ids = pd.Series(
+            _ids_from_names(df["asset"], assets_df["asset_name"], assets_df["asset_id"], "assets")
+        )
+        if (asset_ids == 1).any():
+            raise ValueError(f"{filepath} has prices for the base currency, which is always 1.0")
+        dates = pd.to_datetime(df["date"], errors="coerce")
+        prices = pd.to_numeric(df["price"], errors="coerce")
+        bad = df[dates.isna() | prices.isna()]
+        if not bad.empty:
+            raise ValueError(
+                f"{filepath} has rows whose date or price can't be read: "
+                + "; ".join(bad.astype(str).agg(", ".join, axis=1).head(5))
+            )
+        repeated = df[pd.DataFrame({"id": asset_ids, "date": dates}).duplicated(keep=False)]
+        if not repeated.empty:
+            raise ValueError(
+                f"{filepath} lists the same asset and date more than once: "
+                + "; ".join((repeated["asset"] + " " + repeated["date"]).unique()[:5])
+            )
+        self._add_prices(asset_ids, dates, prices)
+
+    def _add_prices(self, asset_ids: Sequence[int], dates: Sequence, prices: Sequence) -> None:
+        """Store one price per (asset id, date), replacing any already stored."""
+        rows = zip(
+            pd.Series(asset_ids).astype(int).tolist(),
+            pd.DatetimeIndex(dates).strftime("%Y-%m-%d").tolist(),
+            pd.Series(prices).astype(float).tolist(),
+        )
+        with self._conn:
+            self._conn.executemany(
+                """
+                INSERT INTO prices (asset_id, price_date, price)
+                VALUES (?, ?, ?)
+                ON CONFLICT (asset_id, price_date) DO UPDATE SET
+                    price = excluded.price
+                ;""",
+                rows,
+            )
 
     def get_asset_prices(
         self,
@@ -2144,7 +2226,7 @@ class Vault:
             position you don't hold is exactly ``0.0``. A cell is ``NaN``
             when the asset *was* held that day but has no stored price at
             all — run
-            [`populate_yfinance_prices`][goblinvest_core.Vault.populate_yfinance_prices]
+            [`populate_prices_yfinance`][goblinvest_core.Vault.populate_prices_yfinance]
             for it. (Inside a ``group_by`` bucket, such unpriced holdings
             count as 0.) Empty on an empty vault.
 

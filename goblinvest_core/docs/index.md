@@ -152,13 +152,21 @@ Name an asset with its Yahoo Finance ticker symbol and its daily closing prices
 can be fetched and stored in the vault:
 
 ```python
-v.populate_yfinance_prices(["NVDA", "VTI"])
+v.populate_prices_yfinance(["NVDA", "VTI"])
 ```
 
 Prices run from the asset's first transaction to today; re-running fills in the
 days since the last run. Stored prices are what the asset actually traded at on
 the day, so shares held × price agrees with the statement from that date. (Yahoo
 rewrites its own history after a stock split; that rewriting is undone here.)
+
+For an asset Yahoo Finance doesn't carry, such as a fund that no longer
+exists, prices can be read from a CSV file with the columns `asset`, `date` and
+`price` instead. The file may be encrypted.
+
+```python
+v.populate_prices_from_csv("~/finances/prices/vtsgx.csv")
+```
 
 Read prices back as a grid — one row per date, one column per asset:
 
@@ -204,7 +212,7 @@ v.accumulate_mv(group_by="account_group_name")
 
 `group_by` buckets the columns by `"account_name"`, `"asset"`, or
 `"account_group_name"`. An asset held with no stored price shows as `NaN` — run
-`populate_yfinance_prices` for it.
+`populate_prices_yfinance` for it.
 
 ## Categories
 

@@ -115,11 +115,16 @@ def test_main_dashboard_sums_holdings_by_account_and_stacks_the_groups(with_hold
 
     [option] = chart_options(html)
     assert option["xAxis"]["type"] == "time"
-    names = [s["name"] for s in option["series"]]
-    assert sorted(names) == ["cash", "investments"]
-    assert all(s["stack"] == "left" and "areaStyle" in s for s in option["series"])
+    *groups, net = option["series"]
+    assert sorted(s["name"] for s in groups) == ["cash", "investments"]
+    assert all(s["stack"] == "left" and "areaStyle" in s for s in groups)
+    # the net is a line over the stack, not a layer in it
+    assert net["name"] == "net" and "stack" not in net and "areaStyle" not in net
+    assert net["lineStyle"] == {"width": 3, "color": "#000"}
     assert option["dataset"]["dimensions"][0] == {"name": "date", "type": "time"}
-    assert option["dataset"]["source"][0][0] == "2026-05-01"
+    first = option["dataset"]["source"][0]
+    assert first[0] == "2026-05-01"
+    assert first[-1] == sum(v for v in first[1:-1] if v is not None)
 
 
 def test_dashboard_page_loads_echarts_and_other_pages_do_not(with_holdings):

@@ -244,7 +244,8 @@ _HEADER = """\
 #   footer_rows -- table: how many of the last rows are a footer (e.g. a total)
 #   x, y      -- charts: the x column (default the first) and a list of y columns
 #   labels    -- pie: the column naming the slices (default: y at the last row)
-#   stack, area, right (y columns drawn against a second axis)
+#   stack, area, right (y columns drawn against a second axis); a stack is
+#             in column order, the first column at the bottom
 #   series    -- per-column overrides: {type, area, stack, echarts}
 #   echarts   -- merged over the generated ECharts option
 """
@@ -274,10 +275,23 @@ cards:
 
   - type: line
     title: Market value by account group
-    sql: select * from mv_by_group
+    # Stacked in column order, first at the bottom: to reorder, name the
+    # columns, e.g. `select date, cash, investments, debt, ...`
+    sql: |
+      select *, list_sum([*columns(* exclude (date))]) as net
+      from mv_by_group
+      order by date
     stack: true
     area: true
     height: 380
+    series:
+      net:
+        stack: false
+        area: false
+        echarts:
+          z: 10
+          lineStyle: {width: 3, color: "#000"}
+          itemStyle: {color: "#000"}
 """
 )
 
