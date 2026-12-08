@@ -255,8 +255,8 @@ def apply_categories(vault: Any) -> int:
     return len(vault.apply_categories())
 
 
-def apply_adjustments(vault: Any) -> tuple[int, int]:
-    """Re-run every adjustments file over the vault: dates, then categories.
+def apply_adjustments(vault: Any) -> tuple[int, int, int]:
+    """Re-run every adjustments file over the vault: dates, categories, notes.
 
     The files are the user's own and can be edited outside this app; this is
     what makes the vault match them again. Both core calls hand back the rows
@@ -264,11 +264,13 @@ def apply_adjustments(vault: Any) -> tuple[int, int]:
     and both counts come back so the page can say so. Dates go first because
     that is the order a rebuild does it in, not because either depends on the
     other: categories are keyed on the date the statement gave a transaction,
-    which moving it does not change.
+    which moving it does not change. Notes are keyed the same way and touch
+    nothing else, so they can go anywhere; last.
     """
     undated = len(vault.apply_effective_dates())
     uncategorized = len(vault.apply_categories())
-    return uncategorized, undated
+    unnoted = len(vault.apply_notes())
+    return uncategorized, undated, unnoted
 
 
 def define_category(vault: Any, name: str) -> None:

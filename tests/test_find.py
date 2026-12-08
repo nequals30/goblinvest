@@ -39,7 +39,10 @@ def body_rows(html):
 
 
 def descriptions(html):
-    return [re.search(r'<td class="desc">(.*?)</td>', row).group(1) for row in body_rows(html)]
+    return [
+        re.search(r'<td class="desc[^"]*"[^>]*data-sort="([^"]*)"', row).group(1)
+        for row in body_rows(html)
+    ]
 
 
 def search(client, **params):

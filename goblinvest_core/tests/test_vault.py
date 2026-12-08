@@ -330,6 +330,7 @@ class TestTransactions:
             "market_value",
             "ownership_share",
             "account_group_name",
+            "note",
         ]
         assert df["category"].tolist() == ["unclassified"] * 3
         # sorted by date, then account_name
@@ -1251,6 +1252,7 @@ class TestAdjustmentsFollowTheVault:
         "category_rules.csv",
         "category_exceptions.csv",
         "effective_dates.csv",
+        "notes.csv",
     ]
 
     @staticmethod

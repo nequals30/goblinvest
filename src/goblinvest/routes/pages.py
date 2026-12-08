@@ -80,6 +80,8 @@ def _rows(frame) -> list[dict]:
             "asset": row.asset,
             "market_value": _number(row.market_value),
             "category": row.category,
+            # Core gives "" for a transaction with no note.
+            "note": row.note,
         }
         for row in frame.itertuples()
     ]
@@ -185,6 +187,7 @@ def _month_page(
     *,
     edit: int | None = None,
     redate: int | None = None,
+    note: int | None = None,
     moved: str = "",
     cats: Sequence[str] = (),
     accts: Sequence[str] = (),
@@ -203,6 +206,9 @@ def _month_page(
     `redate` is the same idea for the date cell: the one transaction whose date
     is open for editing. Every date is a link to this page with its own id in
     `?redate=`, so the affordance costs no column width.
+
+    `note` is the same again for the description cell, which is where a
+    transaction's note is written.
 
     `moved` is a `"YYYY-MM"` key: the month a transaction just landed in when it
     was moved *out* of the one being shown, so the page can say where it went
@@ -270,6 +276,7 @@ def _month_page(
         categories=categories,
         edit=edit,
         redate=redate,
+        note=note,
         moved_month=months.parse(moved),
         error=error,
         status_code=status_code,
@@ -292,6 +299,7 @@ def month_view(
     step: int = 0,
     edit: int | None = None,
     redate: int | None = None,
+    note: int | None = None,
     moved: str = "",
     share: bool = False,
 ):
@@ -304,6 +312,7 @@ def month_view(
         step,
         edit=edit,
         redate=redate,
+        note=note,
         moved=moved,
         cats=cat,
         accts=acct,
@@ -497,6 +506,71 @@ def _set_date(
     return ""
 
 
+# --- a note on one transaction -----------------------------------------------
+#
+# Same shape again: the natural key in hidden inputs, the note in one text box.
+# A blank note is how one is removed — core spells that `None`.
+
+
+@router.post("/month/set-note")
+def set_note(
+    request: Request,
+    user: CurrentUser,
+    nav: Nav,
+    y: Annotated[int, Form()],
+    mo: Annotated[int, Form()],
+    account: Annotated[str, Form()],
+    date: Annotated[str, Form()],
+    description: Annotated[str, Form()],
+    amount: Annotated[float, Form()],
+    asset: Annotated[str, Form()],
+    cat: Annotated[list[str], Query(default_factory=list)],
+    acct: Annotated[list[str], Query(default_factory=list)],
+    share: bool = False,
+    text: Annotated[str, Form()] = "",
+    tid: Annotated[int, Form()] = 0,
+):
+    qs = _page_qs(cat, acct, share)
+    error = _set_note(user.id, account, date, description, amount, asset, text)
+    if error:
+        return _month_page(
+            request,
+            user,
+            nav,
+            y,
+            mo,
+            note=tid,
+            cats=cat,
+            accts=acct,
+            share=share,
+            error=error,
+            status_code=400,
+        )
+    back = f"/month?y={y}&mo={mo}" + (f"&{qs}" if qs else "") + (f"#n{tid}" if tid else "")
+    return _redirect(back)
+
+
+def _set_note(
+    user_id: int,
+    account: str,
+    date: str,
+    description: str,
+    amount: float,
+    asset: str,
+    text: str,
+) -> str:
+    """One row's note, recorded in the vault — or removed, when it's blank.
+    Returns the error to show, or "" when the page should redirect."""
+    try:
+        with vaults.open_vault(user_id) as vault:
+            vault.set_note(account, date, description, amount, text.strip() or None, assets=asset)
+    except vaults.VaultMissing:
+        return ""
+    except vaults.CORE_ERRORS as exc:
+        return vaults.explain(exc)
+    return ""
+
+
 # --- Find Transactions --------------------------------------------------------
 #
 # A search over the whole ledger. Unlike a month, the answer can be every
@@ -627,6 +701,7 @@ def _find_page(
     page_no: int = 1,
     edit: int | None = None,
     redate: int | None = None,
+    note: int | None = None,
     error: str = "",
     status_code: int = 200,
 ):
@@ -699,6 +774,7 @@ def _find_page(
         categories=categories,
         edit=edit,
         redate=redate,
+        note=note,
         error=error or search_error,
         status_code=400 if search_error else status_code,
     )
@@ -746,6 +822,7 @@ def find_transactions(
     page: int = 1,
     edit: int | None = None,
     redate: int | None = None,
+    note: int | None = None,
 ):
     return _find_page(
         request,
@@ -757,6 +834,7 @@ def find_transactions(
         page_no=page,
         edit=edit,
         redate=redate,
+        note=note,
     )
 
 
@@ -848,6 +926,50 @@ def find_set_date(
         )
     qs = _find_qs(found or Search(), sort, dir == "desc", page)
     return _redirect(f"/find?{qs}" + (f"#d{tid}" if tid else ""))
+
+
+@router.post("/find/set-note")
+def find_set_note(
+    request: Request,
+    user: CurrentUser,
+    nav: Nav,
+    account: Annotated[str, Form()],
+    date: Annotated[str, Form()],
+    description: Annotated[str, Form()],
+    amount: Annotated[float, Form()],
+    asset_name: Annotated[str, Form(alias="asset")],
+    acct: SearchAcct,
+    cat: SearchCat,
+    asset: SearchAsset,
+    search: bool = False,
+    desc: str = "",
+    start: str = "",
+    end: str = "",
+    share: bool = False,
+    sort: str = "",
+    dir: str = "",
+    page: int = 1,
+    text: Annotated[str, Form()] = "",
+    tid: Annotated[int, Form()] = 0,
+):
+    found = _search(search, acct, cat, asset, desc, start, end, share)
+    sort = sort if sort in SORT_KEYS else ""
+    error = _set_note(user.id, account, date, description, amount, asset_name, text)
+    if error:
+        return _find_page(
+            request,
+            user,
+            nav,
+            found,
+            sort=sort,
+            desc=dir == "desc",
+            page_no=page,
+            note=tid,
+            error=error,
+            status_code=400,
+        )
+    qs = _find_qs(found or Search(), sort, dir == "desc", page)
+    return _redirect(f"/find?{qs}" + (f"#n{tid}" if tid else ""))
 
 
 @router.get("/healthz")

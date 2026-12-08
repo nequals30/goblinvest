@@ -1,6 +1,6 @@
 {# A table of transactions: the body rows and the total under them, shared by
    Month View and Find Transactions. Import it `with context` — it reads
-   `rows`, `share`, `base_asset`, `categories`, `edit`, `redate`, `total` and
+   `rows`, `share`, `base_asset`, `categories`, `edit`, `redate`, `note`, `total` and
    `csrf_input` from the page it's on. What differs between the two pages comes
    in as arguments:
 
@@ -64,7 +64,43 @@
           {% endif %}
         </td>
         <td>{{ row.account }}</td>
-        <td class="desc">{{ row.description }}</td>
+        {# The description is the note's handle, the way the date is its own:
+           a dotted underline, the whole cell a link to ?note=<id>, and a cell
+           that has a note is tinted like a moved date with the note as its
+           tooltip. Nearly every row has none, so the column looks as it did
+           (user, 2026-12-07). data-sort keeps the sort off the editor's text. #}
+        <td class="desc{% if row.id == note %} editing{% else %} editable{% endif %}{% if row.note %} noted{% endif %}"
+            id="n{{ row.id }}" data-sort="{{ row.description }}">
+          {% if row.id != note %}
+          <a class="renote" href="{{ here }}&amp;note={{ row.id }}#n{{ row.id }}"
+             title="{{ row.note or "Add a note" }}">{{ row.description }}</a>
+          {% else %}
+          <form method="post" action="{{ post }}/set-note{% if action_qs %}?{{ action_qs }}{% endif %}" class="note-form">
+            {{ csrf_input }}
+            {% for name, value in hidden %}
+            <input type="hidden" name="{{ name }}" value="{{ value }}" />
+            {% endfor %}
+            <input type="hidden" name="tid" value="{{ row.id }}" />
+            <input type="hidden" name="account" value="{{ row.account }}" />
+            <input type="hidden" name="date" value="{{ row.original_date.isoformat() }}" />
+            <input type="hidden" name="description" value="{{ row.description }}" />
+            <input type="hidden" name="amount" value="{{ row.amount }}" />
+            <input type="hidden" name="asset" value="{{ row.asset }}" />
+            {# The description stays in view while the note is typed beside it. #}
+            <span class="desc-text">{{ row.description }}</span>
+            <label class="sr-only" for="n-{{ row.id }}">note on {{ row.description }}</label>
+            {# Saving it blank is how a note is removed. The box and its
+               buttons are one group, so a wrap moves them together. #}
+            <span class="note-edit">
+              <input id="n-{{ row.id }}" type="text" name="text" value="{{ row.note }}"
+                     placeholder="note" autofocus />
+              <button type="submit" title="Save the note; blank removes it">save</button>
+              <a class="cancel" href="{{ here }}#n{{ row.id }}" title="leave it as it is"
+                 ><span class="sr-only">cancel</span>×</a>
+            </span>
+          </form>
+          {% endif %}
+        </td>
         {# The amount is in the row's own asset; the market value is what it is
            worth in the base currency, so that's the column that carries the
            weight — and the one the eye should land on.

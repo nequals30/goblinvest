@@ -148,7 +148,7 @@ def test_apply_runs_the_effective_dates_too(ledger):
 def test_apply_answers_303_so_a_refresh_does_not_repost(ledger):
     r = ledger.post(APPLY_URL, follow_redirects=False)
     assert r.status_code == 303
-    assert r.headers["location"] == "/settings?applied=1&cats=0&dates=0"
+    assert r.headers["location"] == "/settings?applied=1&cats=0&dates=0&notes=0"
 
 
 def test_apply_reports_file_rows_that_matched_nothing(ledger):

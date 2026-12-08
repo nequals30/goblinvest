@@ -273,7 +273,8 @@ def test_a_whole_months_work_survives_encryption(encrypted):
             "asset": row["asset"],
         }
 
-    # a rule (category_rules.csv) and an effective date (effective_dates.csv)
+    # a rule (category_rules.csv), an effective date (effective_dates.csv) and a
+    # note (notes.csv)
     encrypted.post(
         "/month/categorize",
         data={**key, "y": 2026, "mo": 5, "scope": "all", "category": "groceries"},
@@ -282,6 +283,7 @@ def test_a_whole_months_work_survives_encryption(encrypted):
         "/month/set-date",
         data={**key, "y": 2026, "mo": 5, "scope": "set", "effective": "2026-05-25"},
     )
+    encrypted.post("/month/set-note", data={**key, "y": 2026, "mo": 5, "text": "paid late"})
 
     applied = encrypted.post("/settings/adjustments/apply", follow_redirects=True)
     assert "Adjustments applied." in applied.text
@@ -292,11 +294,16 @@ def test_a_whole_months_work_survives_encryption(encrypted):
     assert by_description["Rent"] == "groceries"
     moved = frame[frame["description"] == "Rent"].iloc[0]
     assert moved["date"].date().isoformat() == "2026-05-25"
+    assert moved["note"] == "paid late"
+    assert "paid late" in encrypted.get("/month?y=2026&mo=5").text
 
     # and none of it is readable on disk
+    assert storage.adjustments_dir(1) / "notes.csv" in adjustments_files()
     for path in adjustments_files():
         assert head(path, 6) == b"GVENC1"
+        assert b"paid late" not in path.read_bytes()
     assert b"Whole Foods" not in storage.vault_path(1).read_bytes()
+    assert b"paid late" not in storage.vault_path(1).read_bytes()
 
 
 def test_the_account_page_says_the_vault_is_encrypted(encrypted):
@@ -367,3 +374,31 @@ def test_a_password_core_has_forgotten_is_dropped(encrypted):
         v.apply_categories()  # reads the armored adjustments: needs the password
     assert not keyring.is_unlocked(1)
     assert encrypted.get("/month", follow_redirects=False).headers["location"] == "/login"
+
+
+def test_a_folder_from_before_notes_gets_an_armored_notes_file(encrypted):
+    """A server's vault predates notes.csv. Core starts any missing file on
+    first use, matching the folder's encryption — so the first note made from
+    the page lands in an armored file, not a plaintext one."""
+    with vaults.open_vault(1) as v:
+        v.add_account("checking")
+        v.add_transactions("checking", ["2026-05-20"], ["Rent"], [-2000.00])
+    (storage.adjustments_dir(1) / "notes.csv").unlink()
+
+    encrypted.post(
+        "/month/set-note",
+        data={
+            "y": 2026,
+            "mo": 5,
+            "account": "checking",
+            "date": "2026-05-20",
+            "description": "Rent",
+            "amount": -2000.0,
+            "asset": "USD",
+            "text": "paid late",
+        },
+    )
+    notes = storage.adjustments_dir(1) / "notes.csv"
+    assert head(notes, 6) == b"GVENC1"
+    with vaults.open_vault(1) as v:
+        assert v.list_transactions()["note"].tolist() == ["paid late"]

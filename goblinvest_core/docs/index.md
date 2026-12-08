@@ -336,6 +336,36 @@ next to it. It returns any rows that no longer match a transaction:
 orphans = v.apply_effective_dates()
 ```
 
+## Notes
+
+A note is a line of text written on one transaction, such as who a payment was
+for or why a charge was refunded. Notes are kept in another file in the
+adjustments folder:
+
+| File | Columns | What it does |
+| --- | --- | --- |
+| `notes.csv` | `account,date,description,amount,asset,note` | puts a note on one exact transaction |
+
+```python
+v.set_note("amex", "2026-02-03", "AMAZON.COM", -42.10, "birthday gift for Sam")
+```
+
+The note appears in the `note` column of `list_transactions`, which is empty for
+transactions without one. As with effective dates, `date` is the transaction's
+`original_date`. A note of `None` removes it:
+
+```python
+v.set_note("amex", "2026-02-03", "AMAZON.COM", -42.10, None)
+```
+
+`apply_notes()` reloads the notes from the file and belongs in your load script
+next to `apply_categories()` and `apply_effective_dates()`. It returns any rows
+that no longer match a transaction:
+
+```python
+orphans = v.apply_notes()
+```
+
 ## Encryption
 
 Passwords are never passed in code. You type one at a hidden terminal prompt and

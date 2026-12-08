@@ -20,6 +20,7 @@ from goblinvest_core.adjustments import (
     _CATEGORIES_FILE,
     _EFFECTIVE_DATES_FILE,
     _EXCEPTIONS_FILE,
+    _NOTES_FILE,
     _RULES_FILE,
     _ensure_files,
     _folder_is_encrypted,
@@ -46,6 +47,14 @@ _SETTINGS_TABLE = """
     CREATE TABLE IF NOT EXISTS settings (
         key TEXT NOT NULL PRIMARY KEY,
         value TEXT
+    );"""
+
+# A side table rather than a column on transactions, since nearly every
+# transaction has no note.
+_NOTES_TABLE = """
+    CREATE TABLE IF NOT EXISTS notes (
+        trans_id INTEGER NOT NULL PRIMARY KEY,
+        note TEXT NOT NULL
     );"""
 
 _SCHEMA = (
@@ -86,6 +95,7 @@ _SCHEMA = (
         category_name TEXT NOT NULL UNIQUE
     );""",
     _SETTINGS_TABLE,
+    _NOTES_TABLE,
 )
 
 # Where the vault remembers its adjustments folder, stored relative to the
@@ -506,7 +516,7 @@ class Vault:
             vault = cls(_connect(filepath, None), filepath)
         else:
             vault = cls(_open_encrypted(filepath, salt=header), filepath)
-        vault._add_effective_date_column()
+        vault._upgrade()
         if adjustments_dir is not None:
             adjustments_dir = Path(adjustments_dir).expanduser()
             _ensure_files(adjustments_dir, encrypted=_folder_is_encrypted(adjustments_dir))
@@ -524,14 +534,18 @@ class Vault:
     def __exit__(self, exc_type, exc_value, traceback) -> None:
         self.close()
 
-    def _add_effective_date_column(self) -> None:
-        """Give a vault made before effective dates existed somewhere to put
-        them. Adding the column is the whole upgrade: no effective date is set,
-        so every transaction still counts on the date it arrived with."""
+    def _upgrade(self) -> None:
+        """Give a vault made before effective dates or notes existed somewhere
+        to put them. An empty column and an empty table are the whole upgrade:
+        every transaction still counts on the date it arrived with, and has no
+        note until `apply_notes` runs."""
         columns = self._conn.execute("PRAGMA table_info(transactions);").fetchall()
         if columns and not any(row[1] == "effective_date" for row in columns):
             with self._conn:
                 self._conn.execute("ALTER TABLE transactions ADD COLUMN effective_date DATE;")
+        if columns:
+            with self._conn:
+                self._conn.execute(_NOTES_TABLE)
 
     def _base_asset(self) -> str:
         """The name of asset 1 — what a blank asset in an adjustments file means."""
@@ -662,6 +676,11 @@ class Vault:
         ):
             return
         with self._conn:
+            self._conn.execute(
+                "DELETE FROM notes WHERE trans_id IN "
+                "(SELECT trans_id FROM transactions WHERE account_id = ?);",
+                (account_id,),
+            )
             self._conn.execute("DELETE FROM transactions WHERE account_id = ?;", (account_id,))
             self._conn.execute("DELETE FROM accounts WHERE account_id = ?;", (account_id,))
 
@@ -775,6 +794,11 @@ class Vault:
         ):
             return
         with self._conn:
+            self._conn.execute(
+                "DELETE FROM notes WHERE trans_id IN "
+                "(SELECT trans_id FROM transactions WHERE asset_id = ?);",
+                (asset_id,),
+            )
             self._conn.execute("DELETE FROM transactions WHERE asset_id = ?;", (asset_id,))
             self._conn.execute("DELETE FROM prices WHERE asset_id = ?;", (asset_id,))
             self._conn.execute("DELETE FROM assets WHERE asset_id = ?;", (asset_id,))
@@ -976,6 +1000,7 @@ class Vault:
             - ``market_value`` — ``amount`` × ``price``, in the base currency
             - ``ownership_share`` — your fraction of the account
             - ``account_group_name`` — the account's group label
+            - ``note`` — your note on the transaction, ``""`` if none; see [`set_note`][goblinvest_core.Vault.set_note]
 
             ``market_value`` is the whole transaction, not your share of it,
             unless ``apply_ownership_share`` is ``True``.
@@ -1031,6 +1056,7 @@ class Vault:
                 "market_value",
                 "ownership_share",
                 "account_group_name",
+                "note",
             ]
         ]
 
@@ -1098,12 +1124,13 @@ class Vault:
 
         df = self._read_df(
             f"""
-            SELECT trans_id, account_name, {_DATE_SQL}, trans_date, trans_desc, amount,
-                   asset_name, category_name, ownership_share, account_group_name
+            SELECT transactions.trans_id, account_name, {_DATE_SQL}, trans_date, trans_desc, amount,
+                   asset_name, category_name, ownership_share, account_group_name, note
             FROM transactions
             LEFT JOIN accounts ON accounts.account_id = transactions.account_id
             LEFT JOIN assets ON assets.asset_id = transactions.asset_id
             LEFT JOIN categories ON categories.category_id = transactions.category_id
+            LEFT JOIN notes ON notes.trans_id = transactions.trans_id
             {"WHERE " + " AND ".join(where) if where else ""}
             ORDER BY {_DATE_SQL}, account_name
             ;""",
@@ -1120,10 +1147,12 @@ class Vault:
             "category",
             "ownership_share",
             "account_group_name",
+            "note",
         ]
         df["date"] = pd.to_datetime(df["date"])
         df["original_date"] = pd.to_datetime(df["original_date"])
         df["category"] = df["category"].fillna(UNCLASSIFIED)
+        df["note"] = df["note"].fillna("")
         return df
 
     def _prices_per_row(self, ledger: pd.DataFrame) -> pd.Series:
@@ -1791,8 +1820,6 @@ class Vault:
                 "assets": assets,
             }
         )
-        base_asset = self._base_asset()
-
         # An unreadable date is refused before the file is touched.
         wanted = pd.Series(columns["effective_dates"], dtype=object)
         given = wanted.notna().to_numpy()
@@ -1804,6 +1831,19 @@ class Vault:
                 raise ValueError(f"These effective dates are not dates: {', '.join(bad)}")
             effective[given] = parsed.dt.strftime("%Y-%m-%d").to_numpy()
 
+        self._set_by_key(
+            _EFFECTIVE_DATES_FILE, "effective dates", columns, "effective_date", effective
+        )
+        self.apply_effective_dates()
+
+    def _set_by_key(
+        self, filename: str, kind: str, columns: dict[str, list], column: str, values: pd.Series
+    ) -> None:
+        """Record one decision per transaction in a file keyed on the natural
+        key: `columns` is the caller's broadcast inputs, `values` the parsed
+        decision for each row, NA meaning "remove". Every row must name a real
+        transaction; nothing is written otherwise."""
+        base_asset = self._base_asset()
         asset = pd.Series(columns["assets"], dtype=object).fillna(base_asset)
         new = pd.DataFrame(
             {
@@ -1812,7 +1852,7 @@ class Vault:
                 "description": pd.Series(columns["descriptions"], dtype=str),
                 "amount": pd.Series(columns["amounts"], dtype=float),
                 "asset": asset.astype(str).str.strip(),
-                "effective_date": effective,
+                column: values,
             }
         )
 
@@ -1825,18 +1865,48 @@ class Vault:
         new = new[~keys.duplicated(keep="last").to_numpy()]
 
         adjustments_dir = self._adjustments()
-        moves, _ = _read_file(adjustments_dir, _EFFECTIVE_DATES_FILE, "effective dates")
+        rows, _ = _read_file(adjustments_dir, filename, kind)
         # Drop whatever the file already said about these transactions; rows
-        # given a date come back, rows given None stay gone.
-        superseded = pd.MultiIndex.from_frame(_natural_key(moves, base_asset)).isin(
+        # given a value come back, rows given None stay gone.
+        superseded = pd.MultiIndex.from_frame(_natural_key(rows, base_asset)).isin(
             pd.MultiIndex.from_frame(keys.loc[new.index])
         )
-        moves = moves[~superseded]
-        keep = new[new["effective_date"].notna()]
+        rows = rows[~superseded]
+        keep = new[new[column].notna()]
         if not keep.empty:
-            moves = pd.concat([moves, keep], ignore_index=True)
-        _write_file(adjustments_dir, _EFFECTIVE_DATES_FILE, moves)
-        self.apply_effective_dates()
+            rows = pd.concat([rows, keep], ignore_index=True)
+        _write_file(adjustments_dir, filename, rows)
+
+    def _match_by_key(
+        self, rows: pd.DataFrame, values: pd.Series
+    ) -> tuple[list[tuple[object, int]], pd.DataFrame]:
+        """Match a keyed adjustments file against the ledger. Returns a
+        (value, trans_id) pair per matched transaction — the last row for a
+        transaction wins — and the file rows that matched nothing."""
+        base_asset = self._base_asset()
+        # A dict would keep the last row per key; the frame does the same with
+        # a dedupe, and the surviving index is what names the orphans.
+        wanted = _natural_key(rows, base_asset).assign(_value=values)
+        wanted = wanted[~wanted.duplicated(subset=_KEY, keep="last")]
+
+        ledger = self._read_df(
+            """
+            SELECT trans_id, account_name, trans_date, trans_desc, amount, asset_name
+            FROM transactions
+            LEFT JOIN accounts ON accounts.account_id = transactions.account_id
+            LEFT JOIN assets ON assets.asset_id = transactions.asset_id
+            ;"""
+        )
+        matched: set[int] = set()
+        pairs: list[tuple[object, int]] = []
+        if not wanted.empty and not ledger.empty:
+            m = _ledger_key(ledger, base_asset).merge(
+                wanted.reset_index(names="_row"), on=_KEY, how="left"
+            )
+            hit = m["_value"].notna().to_numpy()
+            pairs = list(zip(m.loc[hit, "_value"].tolist(), ledger.loc[hit, "trans_id"].tolist()))
+            matched = set(m["_row"].dropna().astype(int))
+        return pairs, rows.loc[sorted(set(wanted.index) - matched)].reset_index(drop=True)
 
     def apply_effective_dates(self) -> pd.DataFrame:
         """Recompute which date every transaction counts on, from your
@@ -1893,43 +1963,143 @@ class Vault:
         except ValueError:
             raise ValueError(f"{filepath} has a non-numeric amount") from None
 
-        base_asset = self._base_asset()
-        # A dict would keep the last row per key; the frame does the same with
-        # a dedupe, and the surviving index is what names the orphans.
-        wanted = _natural_key(moves, base_asset).assign(
-            effective_date=effective.dt.strftime("%Y-%m-%d")
-        )
-        wanted = wanted[~wanted.duplicated(subset=_KEY, keep="last")]
-
-        ledger = self._read_df(
-            """
-            SELECT trans_id, account_name, trans_date, trans_desc, amount, asset_name
-            FROM transactions
-            LEFT JOIN accounts ON accounts.account_id = transactions.account_id
-            LEFT JOIN assets ON assets.asset_id = transactions.asset_id
-            ;"""
-        )
-        matched: set[int] = set()
-        updates: list[tuple[str, int]] = []
-        if not wanted.empty and not ledger.empty:
-            m = _ledger_key(ledger, base_asset).merge(
-                wanted.reset_index(names="_row"), on=_KEY, how="left"
-            )
-            hit = m["effective_date"].notna().to_numpy()
-            updates = list(
-                zip(
-                    m.loc[hit, "effective_date"].tolist(),
-                    ledger.loc[hit, "trans_id"].tolist(),
-                )
-            )
-            matched = set(m["_row"].dropna().astype(int))
-
+        updates, orphans = self._match_by_key(moves, effective.dt.strftime("%Y-%m-%d"))
         with self._conn:
             self._conn.execute("UPDATE transactions SET effective_date = NULL;")
             self._conn.executemany(
                 "UPDATE transactions SET effective_date = ? WHERE trans_id = ?;", updates
             )
-        return moves.loc[sorted(set(wanted.index) - matched)].reset_index(drop=True)
+        return orphans
+
+    def set_note(
+        self,
+        accounts: str | Sequence[str],
+        dates: datetime.date | str | Sequence[datetime.date | str],
+        descriptions: str | Sequence[str],
+        amounts: float | Sequence[float],
+        notes: str | None | Sequence[str | None],
+        *,
+        assets: str | None | Sequence[str | None] = None,
+    ) -> None:
+        """Write a short note on transactions, such as who a payment was for.
+
+        The note appears in the ``note`` column of `list_transactions`. It is
+        recorded in your notes file, so reloading the statement keeps it.
+
+        One transaction or many: pass parallel lists — the same shape
+        [`add_transactions`][goblinvest_core.Vault.add_transactions] takes —
+        with a lone value applying to all of them.
+
+        Args:
+            accounts: Account name for each transaction, or one for all of
+                them (capitalization ignored).
+            dates: The transaction's **original** date, the one the statement
+                gave it, as ``datetime.date`` objects or ``"YYYY-MM-DD"``
+                strings — the ``original_date`` column of `list_transactions`.
+            descriptions: The description of each, exactly as
+                `list_transactions` shows it — including any ``" (2)"``
+                suffix, which is what pins down one of two otherwise-identical
+                transactions.
+            amounts: The signed amount of each transaction.
+            notes: The note for each transaction, or one for all of them, or
+                ``None`` to remove an existing note. A list may mix notes and
+                ``None``. Surrounding spaces are trimmed; a note must be one
+                line and not empty.
+            assets: Asset name for each transaction (capitalization ignored),
+                or one for all. ``None`` (default) means the vault's base
+                currency.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            FileNotFoundError: The adjustments folder is missing.
+            ValueError: The inputs have mismatched lengths, a note is empty or
+                more than one line, or no transaction in the vault matches a
+                row (every unmatched row is named). Nothing is written when
+                this happens.
+
+        Examples:
+            ```python
+            v.set_note("amex", "2026-02-03", "AMAZON.COM", -42.10, "birthday gift for Sam")
+
+            # remove it
+            v.set_note("amex", "2026-02-03", "AMAZON.COM", -42.10, None)
+            ```
+        """
+        columns = _broadcast(
+            {
+                "accounts": accounts,
+                "dates": dates,
+                "descriptions": descriptions,
+                "amounts": amounts,
+                "notes": notes,
+                "assets": assets,
+            }
+        )
+        wanted = pd.Series(columns["notes"], dtype=object)
+        given = wanted.notna()
+        wanted[given] = wanted[given].astype(str).str.strip()
+        if (wanted[given] == "").any():
+            raise ValueError("A note cannot be empty; pass None to remove one")
+        if wanted[given].str.contains("[\r\n]").any():
+            raise ValueError("A note must be one line")
+        self._set_by_key(_NOTES_FILE, "notes", columns, "note", wanted)
+        self.apply_notes()
+
+    def apply_notes(self) -> pd.DataFrame:
+        """Reload every transaction's note from your notes file.
+
+        The vault is rewritten from the file each time, so this is safe to run
+        as often as you like, and a rebuild script should run it alongside
+        [`apply_categories`][goblinvest_core.Vault.apply_categories]. The file
+        lives in the folder the vault remembers — see
+        [`adjustments_dir`][goblinvest_core.Vault.adjustments_dir].
+
+        **The notes file** (``notes.csv``, columns
+        ``account,date,description,amount,asset,note``) puts one note on one
+        exact transaction. Its first five columns name the transaction the same
+        way the effective dates file does, with ``date`` being the
+        ``original_date`` column of `list_transactions`.
+
+        Returns:
+            A pandas ``DataFrame`` of file rows that matched no transaction
+            (same columns as the file). Empty means all clean.
+
+        Raises:
+            FileNotFoundError: The adjustments folder is missing, or the vault
+                does not know where it is.
+            ValueError: The file is malformed — missing columns, an empty note,
+                a note of more than one line, or a non-numeric amount.
+
+        Examples:
+            ```python
+            orphans = v.apply_notes()
+            if not orphans.empty:
+                print("These notes no longer match anything:", orphans)
+            ```
+        """
+        adjustments_dir = self._adjustments()
+        notes, filepath = _read_file(adjustments_dir, _NOTES_FILE, "notes")
+
+        text = notes["note"].fillna("").str.strip()
+        if (text == "").any():
+            raise ValueError(
+                f"{filepath} has {int((text == '').sum())} row(s) with no note. "
+                "Delete the row to remove a note."
+            )
+        if text.str.contains("[\r\n]").any():
+            raise ValueError(f"{filepath} has a note of more than one line")
+        try:
+            notes["amount"].astype(float)
+        except ValueError:
+            raise ValueError(f"{filepath} has a non-numeric amount") from None
+
+        pairs, orphans = self._match_by_key(notes, text)
+        with self._conn:
+            self._conn.execute("DELETE FROM notes;")
+            self._conn.executemany("INSERT INTO notes (note, trans_id) VALUES (?, ?);", pairs)
+        return orphans
 
     def populate_prices_yfinance(self, assets: str | Sequence[str]) -> None:
         """Fetch daily prices from Yahoo Finance and store them in the vault.

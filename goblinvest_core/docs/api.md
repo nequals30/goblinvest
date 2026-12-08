@@ -63,6 +63,12 @@ open a vault, call its methods, close it. `v.add_account(...)` means "call
 
 ::: goblinvest_core.Vault.apply_effective_dates
 
+## Notes
+
+::: goblinvest_core.Vault.set_note
+
+::: goblinvest_core.Vault.apply_notes
+
 ## Market prices
 
 ::: goblinvest_core.Vault.populate_prices_yfinance

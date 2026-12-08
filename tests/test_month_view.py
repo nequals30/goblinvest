@@ -212,7 +212,10 @@ def one_day(signed_up):
 
 
 def descriptions(html):
-    return [re.search(r'class="desc">([^<]*)<', row).group(1) for row in body_rows(html)]
+    return [
+        re.search(r'<td class="desc[^"]*"[^>]*data-sort="([^"]*)"', row).group(1)
+        for row in body_rows(html)
+    ]
 
 
 def test_offsetting_transactions_land_next_to_each_other(one_day):

@@ -49,38 +49,42 @@ def index(
     applied: bool = False,
     cats: int = 0,
     dates: int = 0,
+    notes: int = 0,
 ):
-    notice = _applied_notice(cats, dates) if applied else ""
+    notice = _applied_notice(cats, dates, notes) if applied else ""
     return _index_page(request, user, nav, notice=notice)
 
 
 # --- the adjustments files ---------------------------------------------------
 #
-# Categories and effective dates are both recorded in files that are the user's
+# Categories, effective dates and notes are all recorded in files that are the user's
 # own and get edited outside this app; this is the button that makes the vault
 # match them again. It sits here rather than on the categories page because it
 # is no longer only about categories (user, 2026-08-30).
 
 
-def _applied_notice(cats: int, dates: int) -> str:
+def _applied_notice(cats: int, dates: int, notes: int = 0) -> str:
     """Core hands back the file rows that named no transaction — a typo, or a
     description the bank reworded. Saying nothing about them would be the
     silent failure core went out of its way to avoid."""
     unmatched = [
         vault_settings.plural(count, noun)
-        for count, noun in ((cats, "exception row"), (dates, "date row"))
+        for count, noun in ((cats, "exception row"), (dates, "date row"), (notes, "note row"))
         if count
     ]
     if not unmatched:
         return "Adjustments applied."
-    return f"Adjustments applied. {' and '.join(unmatched)} matched no transaction."
+    listed = " and ".join(
+        [", ".join(unmatched[:-1]), unmatched[-1]] if unmatched[:-1] else unmatched
+    )
+    return f"Adjustments applied. {listed} matched no transaction."
 
 
 @router.post("/adjustments/apply")
 def apply_adjustments(request: Request, user: CurrentUser, nav: Nav):
     try:
         with vaults.open_vault(user.id) as vault:
-            cats, dates = vaults.apply_adjustments(vault)
+            cats, dates, notes = vaults.apply_adjustments(vault)
     except vaults.VaultMissing:
         return _redirect(INDEX_URL)
     except vaults.CORE_ERRORS as exc:
@@ -91,7 +95,7 @@ def apply_adjustments(request: Request, user: CurrentUser, nav: Nav):
             error=vaults.explain(exc),
             status_code=status.HTTP_400_BAD_REQUEST,
         )
-    return _redirect(f"{INDEX_URL}?applied=1&cats={cats}&dates={dates}")
+    return _redirect(f"{INDEX_URL}?applied=1&cats={cats}&dates={dates}&notes={notes}")
 
 
 # --- account ----------------------------------------------------------------
